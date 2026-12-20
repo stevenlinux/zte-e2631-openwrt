@@ -262,3 +262,13 @@ sha256 `d17f04f1afeaa87322af006bb2f0cd7adfab529d4bd609466337af3397006a6a`；源�
 `ppe_scan_skips` +470（零硬件读跳过）、`ppe_scans` +205（成功驱逐扫描，仅少量 UDP 读）、
 `ppe_evicted` +201；全部 kworker 合计 0.86 s CPU（≈1.4% 单核），nf_ft_offload 线程约 0.2% 单核，
 top 95–100% idle、loadavg 0.3–0.6。完整记录：`~/scripts/zte-router/docs/14-20261220-r3驱动优化-流表失败路径降负载与刷机.md`。
+
+### 9.1 吞吐回归验证（同日，穿盒 1G 线速）
+
+- 从 soft-router（`enp1s0` 1000M 接 E2633 LAN）绕过本机透明代理（`SO_MARK=0x539`）直连 NJU 镜像下载 Ubuntu ISO：
+  单流 **916 Mbps**（114.5 MB/s，6 s 687 MB）；8 并发流合计 **913 Mbps**（108.8 MB/s）。
+- 8 并发流期间 E2633：`ppe_flows` 104 → 127（硬件表满）、`/proc/stat` 两核约 32% 忙、loadavg 0.27→0.65；
+  wan/lan1 无新增 errors。经 soft-router mihomo 用户态单流约 765 Mbps。
+- 结论：r3 的惰性命中位读 + 2 s 退避无吞吐回归，穿越 NAT+PPE 转发保持 1G 线速（约 97%）。
+  项目改动已提交 21f9f60（r2/r3）；记录见 `~/scripts/zte-router/docs/15-20261220-网速实测与迅雷下载链路评估.md`、
+  本目录 `有线吞吐测量-2026-10-29.md` 2026-12-20 复测节。
