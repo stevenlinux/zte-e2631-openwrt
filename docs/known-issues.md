@@ -307,6 +307,39 @@ points at something in the repository or at a measurement.
   verified: yes (no wpad line in the seed or DEVICE_PACKAGES; OpenWrt picks the default variant)
   workaround: v1.4 selects CONFIG_PACKAGE_wpad-mbedtls=y (selecting a variant suppresses the default); ieee80211k/v/r + SAE + mesh config is left to the user's own wireless setup
   note: roaming/mesh acceptance needs a second radio or client and stays unchecked under the offline-only rule
+- id: PPE-IPV6-OFFLOAD
+  severity: major
+  status: fixed
+  surface: ethernet + ipv6
+  symptom: "IPv6 forwarded TCP/UDP flows always rode the CPU (PPE had an IPv4 classifier only; PPE-IPV6-TCP was mitigated by keeping the IPv6 ethertype trap on)"
+  verified: "yes on hardware 2026-12-20 (E2633, fork build e2633-head-openwrt-ppe-ipv6-20261220-r2): after loading the vendor IPv6 extract rule (index 10 / rule 2, 19-window key from tm.ko) and lifting the IPv6 ethertype trap only once the rule is loaded, a forwarded IPv6 TCP flow (LAN host -> TUNA IPv6) and a UDP/NTP flow both showed [HW_OFFLOAD] in /proc/net/nf_conntrack with dma_state ppe_flows=2 / ppe_udp=2 and ppe_add_fail flat; flows returned to 0 after teardown"
+  cause: "zx279128s-ppe.c only programmed the IPv4 classifier (ZX_PPE_V4_INDEX/RULE) and zx_update_traps() kept the IPv6 ethertype trap on as the PPE-IPV6-TCP mitigation; no IPv6 extract rule/hash path existed"
+  workaround: "fork 2026-12-20: ZX_PPE_V6_INDEX=10 / ZX_PPE_V6_RULE=2, 19-halfword v6 key and 15-word hash entry verified byte-identical against Unicorn emulation of vendor tm.ko; PM flow bit35/36 cleared for v6; ppe_ipv6=0 disables and restores the old trap; no IPv6 NAT66/port rewrite or PPPoE, no Wi-Fi upstream v6 (t.v6 && up rejected). See docs/ppe-ipv6-offload-evict-e2633-20261220.md and re/ppe-ipv6/NOTES.md"
+  next: "optional: v6 NAT66/port-rewrite support needs PM flow IPv6 rewrite fields (not located); real ISP IPv6 line soak test"
+- id: PPE-EVICT
+  severity: minor
+  status: fixed
+  surface: ethernet
+  symptom: "PPE has 127 flow entries (7-bit rewrite index); short-lived P2P/DHT UDP flows and idle TCP flows filled the table and produced continuous ppe_add_fail"
+  verified: "yes on hardware 2026-12-20: ppe_evicted climbed 244 -> 1062 under BT/UDP churn while ppe_flows stayed at 127; UDP timeout lowered to 5 s via /etc/sysctl.d/12-flowtable-udp.conf (userspace)"
+  cause: "zx_ppe_flow_add() refused a new flow whenever the table/slot was full"
+  workaround: "zx_ppe_flow_add() evicts a victim when ppe_evict=1 (default): unused UDP -> used UDP -> TCP idle >=60 s (TCP new flows only; UDP never evicts TCP); ppe_tcp_reserve=32 keeps room for TCP; dma_state exposes ppe_udp= and ppe_evicted="
+- id: PPE-EVICT-SCAN-LOAD
+  severity: minor
+  status: fixed
+  surface: ethernet
+  symptom: "kworker/u9:*-nf_ft_offload_add burned 8-9% of one CPU core and loadavg sat at 1.5-2+: when the 127-entry table was near full (UDP reserve threshold 95) each flow_offload_refresh retry of an unoffloaded flow ran a full-table victim scan reading the slow hardware hit word of every entry (~0.4-0.5 ms each, ~40 ms per failed scan)"
+  verified: "yes on hardware 2026-12-20 (fork build e2633-head-openwrt-ppe-ipv6-20261220-r3, slot1 serial 11): 60 s sample add_fail +531 (8.85/s) with scan_skips +470 (fast-fail, zero hardware reads) and scans +205 (successful eviction scans reading only UDP entries), evicted +201; all kworker threads total 0.86 s CPU (~1.4% one core), nf_ft_offload workers ~0.2%, no nf worker in top 15, top 95-100% idle, loadavg 0.3-0.6; config lossless (599/600 upper md5 identical, only tailscale dns cache refreshed)"
+  cause: "zx_ppe_victim_rank() read the hardware hit bit unconditionally for every candidate, including TCP entries that cannot be evicted for a UDP flow or whose last_used is too recent; a failed full-table scan was repeated on every refresh"
+  workaround: "r3: zx_ppe_victim_rank() only reads the hit word when the software state allows eviction (UDP entries; TCP only when last_used is older than 60 s and the new flow is TCP); failed full-table scans set a per-protocol 2 s backoff (ZX_PPE_VICTIM_BACKOFF, ppe_novictim_until[2]) and return -ENOSPC without reads; dma_state adds ppe_scans= and ppe_scan_skips=. See ~/scripts/zte-router/docs/14-20261220-r3驱动优化-流表失败路径降负载与刷机.md"
+- id: IDM-UP-GSO
+  severity: minor
+  status: fixed
+  surface: wi-fi
+  symptom: "IDM upstream hook only took pure TCP ACKs/UDP; GRO-coalesced upload data (GSO skbs above the IDM 2 KiB buffers) stayed on the CPU and split a flow across two paths"
+  verified: "yes on hardware 2026-12-20: MIX2 (2.4G phy0-ap0) via the router sent UDP/NTP; conntrack [HW_OFFLOAD], idm bridge=br-lan flows=1 up_entries=1 rx=39 rx_bytes=3510 tx=38 tx_done=38 up_diverted=38 irqs=39, dmesg 'IDM: flows of Wi-Fi stations on br-lan offloaded'"
+  cause: "zx_idm_up_hook() rejected skb_is_gso() and TCP payloads (tot_len check) - only pure ACKs and UDP were diverted to the IDM TX ring"
+  workaround: "zx279128s-idm.c splits GSO skbs with __skb_gso_segment() and pushes every segment to IDM TX (NF_STOLEN); non-GSO packets are diverted too; handshake/teardown/fragments/IP options still stay on the CPU. See docs/wifi-accel.md and docs/ppe-ipv6-offload-evict-e2633-20261220.md"
 ```
 
 ## WIFI-ASSOC-HARD-HANG
@@ -537,3 +570,26 @@ after the preinit mknod fix the probe hits ubi0_0 at t=11s, "mount_root:
 switched to extroot" at t=11.3, and /overlay = /dev/ubi0_0 ubifs with the
 migrated configuration - config loss zero, across repeated flash cycles.
 status: fixed.
+
+## PPE IPv6 offload / flow eviction / Wi-Fi upstream IDM (2026-12-20 fork)
+
+This fork supersedes the `PPE-IPV6-TCP` workaround: the vendor IPv6 classifier rule (extract
+index 10 / rule 2, 19 windows) is now loaded together with the IPv4 one, keyed/hashed exactly
+as the stock `tm.ko` does, and the IPv6 ethertype trap is only lifted once that rule is in
+place. Verified on hardware 2026-12-20: forwarded IPv6 TCP and UDP flows appear as
+`[HW_OFFLOAD]` in `/proc/net/nf_conntrack` (`ppe_flows=2`, `ppe_udp=2`, no add failures).
+IPv6 flows with NAT66/port rewrites, PPPoE, or Wi-Fi upstream (`t.v6 && up`) stay on the CPU.
+
+The 127-entry PPE table is still hard-limited by the classifier's 7-bit rewrite index; when
+full, `ppe_evict` (default on) evicts an unused UDP entry, a used UDP entry, or a TCP entry
+idle for at least 60 s, and `dma_state` reports `ppe_udp=` and `ppe_evicted=`. The IDM upstream
+hook now splits GRO/GSO upload skbs (instead of accepting pure TCP ACKs only), so an
+offloaded Wi-Fi station flow keeps ACK/data/UDP on one path; hardware run showed
+`idm rx=39 rx_bytes=3510 tx=38 tx_done=38 up_diverted=38` and `[HW_OFFLOAD]` for a 2.4G
+station flow. The board identity (DTS/model/compatible/profile/board_name/fwslot) is E2633
+(`zte,zxhn-e2633`, `ZTE ZXHN E2633`). Full write-up:
+`docs/ppe-ipv6-offload-evict-e2633-20261220.md`; reverse-engineering notes: `re/ppe-ipv6/NOTES.md`.
+r3 (2026-12-20 afternoon) removes the remaining flow-offload kworker CPU cost on the failure
+path: lazy hardware hit reads in `zx_ppe_victim_rank()` and a per-protocol 2 s backoff for
+failed full-table victim scans (`ppe_novictim_until[2]`, `ppe_scan_skips`/`ppe_scans` in
+`dma_state`); verified on hardware with the r3 image, see the same doc §9.

@@ -28,7 +28,7 @@ const put = (o, v) => hdr.writeUInt32LE(v >>> 0, o);
 const str = (o, s) => hdr.write(s, o, s.length, 'latin1');
 put(0x08, 0x1351); put(0x0c, 0x5211);
 str(0x10, 'OpenWrt-FIXTURE');
-str(0x6c, 'ZXHN E2631 V1.0.0');
+str(0x6c, 'ZXHN E2633 V1.0.0');
 str(0xa8, '20261013000000');
 str(0x110, 'V1.0.0');
 hdr.set(Buffer.from('333333336666666699999999cccccccc', 'hex'), 0xf4);

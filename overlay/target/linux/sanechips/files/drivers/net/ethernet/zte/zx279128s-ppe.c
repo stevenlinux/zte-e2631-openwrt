@@ -22,7 +22,9 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/ip.h>
+#include <linux/ipv6.h>
 #include <linux/jhash.h>
+#include <linux/moduleparam.h>
 #include <linux/rhashtable.h>
 #include <linux/slab.h>
 #include <net/flow_offload.h>
@@ -34,11 +36,14 @@
 /* ---- Hardware flow offload ------------------------------------------ */
 
 /*
- * The packet processor forwards established IPv4 TCP/UDP flows without the
- * CPU: the classifier looks the 5-tuple up in two hash banks, the packet
- * modifier rewrites MACs, addresses, ports and TTL, and the entry sends
- * the frame straight to the egress port.  A miss goes to the CPU as usual.
- * Formats reverse engineered from the stock firmware's NPU tables.
+ * The packet processor forwards established IPv4 and IPv6 TCP/UDP flows
+ * without the CPU: the classifier looks the 5-tuple up in two hash banks,
+ * the packet modifier rewrites MACs, addresses, ports and TTL/hop limit,
+ * and the entry sends the frame straight to the egress port.  A miss goes
+ * to the CPU as usual.  IPv6 flows are offloaded without address or port
+ * rewrites (no NAT66/port translation), only the MAC rewrite and the hop
+ * limit decrement.  Formats reverse engineered from the stock firmware's
+ * NPU tables.
  *
  * The WAN is a plain switch port here, so the hardware treats both
  * directions of a connection as upstream: both use the upstream key
@@ -102,6 +107,8 @@ struct zx_ppe_entry {
 	u16			flow;
 	u16			nh;
 	u8			subnet;
+	u8			proto;
+	unsigned long		last_used;	/* jiffies of the last observed hit */
 	/*
 	 * Upstream half of a Wi-Fi station's flow: the frames come in on the
 	 * bridge, and the IDM's ingress hook finds the entry by its tuple.
@@ -119,6 +126,41 @@ struct zx_ppe_entry {
  * downloads: keep the last ones for flows that carry the payload.
  */
 #define ZX_PPE_UP_RESERVE	32
+
+/*
+ * There are only 127 flow entries (the rewrite index is 7 bits).  UDP bursts
+ * from DHT/P2P churn through the table fast, so the table keeps
+ * ZX_PPE_TCP_RESERVE entries free of UDP flows for TCP, and when it is full a
+ * new flow evicts an idle entry (UDP first, then a TCP entry idle for
+ * ZX_PPE_TCP_IDLE_EVICT).  The evicted flow stays in the kernel's software
+ * flowtable, which forwards it until it expires or the kernel re-offers it.
+ * Both knobs are module parameters for A/B runs; with ppe_evict=0 the old
+ * behaviour (refuse new flows) is back.
+ */
+#define ZX_PPE_TCP_RESERVE	32
+#define ZX_PPE_TCP_IDLE_EVICT	(60 * HZ)
+/*
+ * The kernel re-offers an unoffloaded flow on every refresh (active UDP flows
+ * about once a second).  A full-table victim scan reads the hardware hit word
+ * of every candidate (a slow indirect access), so after a scan finds nothing
+ * fast-fail further searches for the same protocol for a short while.
+ */
+#define ZX_PPE_VICTIM_BACKOFF	(2 * HZ)
+static bool zx_ppe_evict = true;
+module_param_named(ppe_evict, zx_ppe_evict, bool, 0644);
+MODULE_PARM_DESC(ppe_evict, "evict idle flows when the table is full");
+static int zx_ppe_tcp_reserve = ZX_PPE_TCP_RESERVE;
+module_param_named(ppe_tcp_reserve, zx_ppe_tcp_reserve, int, 0644);
+MODULE_PARM_DESC(ppe_tcp_reserve, "flow entries UDP may not take (kept for TCP)");
+/*
+ * IPv6 offload: the classifier's IPv6 extract rule (index 10, rule 2) and
+ * the IPv6 ethertype trap, which stays on for IPv4-only operation.  Read
+ * when the flowtable binds, so it is switched by toggling the parameter and
+ * restarting the firewall.
+ */
+static bool zx_ppe_ipv6 = true;
+module_param_named(ppe_ipv6, zx_ppe_ipv6, bool, 0644);
+MODULE_PARM_DESC(ppe_ipv6, "offload IPv6 TCP/UDP flows");
 
 const struct rhashtable_params zx_ppe_ht_params = {
 	.head_offset		= offsetof(struct zx_ppe_entry, node),
@@ -213,21 +255,38 @@ static u32 zx_ppe_crc(u32 poly, const u8 *key, int len)
 
 struct zx_ppe_tuple {
 	u8	proto;
-	__be32	saddr, daddr;
+	bool	v6;
+	__be32	saddr, daddr;			/* IPv4 */
+	struct in6_addr	saddr6, daddr6;	/* IPv6 */
 	__be16	sport, dport;
 };
 
-static void zx_ppe_halfwords(const struct zx_ppe_tuple *t, u16 hw[7])
+static int zx_ppe_halfwords(const struct zx_ppe_tuple *t, u16 hw[19])
 {
-	u32 s = be32_to_cpu(t->saddr), d = be32_to_cpu(t->daddr);
+	if (t->v6) {
+		int i;
 
-	hw[0] = t->proto;
-	hw[1] = s >> 16;
-	hw[2] = s & 0xffff;
-	hw[3] = d >> 16;
-	hw[4] = d & 0xffff;
-	hw[5] = be16_to_cpu(t->sport);
-	hw[6] = be16_to_cpu(t->dport);
+		/* IPv6 offset 6, mask 0xff00: Next Header is the high byte */
+		hw[0] = (u16)t->proto << 8;
+		for (i = 0; i < 8; i++)
+			hw[1 + i] = be16_to_cpu(t->saddr6.s6_addr16[i]);
+		for (i = 0; i < 8; i++)
+			hw[9 + i] = be16_to_cpu(t->daddr6.s6_addr16[i]);
+		hw[17] = be16_to_cpu(t->sport);
+		hw[18] = be16_to_cpu(t->dport);
+		return 19;
+	} else {
+		u32 s = be32_to_cpu(t->saddr), d = be32_to_cpu(t->daddr);
+
+		hw[0] = t->proto;
+		hw[1] = s >> 16;
+		hw[2] = s & 0xffff;
+		hw[3] = d >> 16;
+		hw[4] = d & 0xffff;
+		hw[5] = be16_to_cpu(t->sport);
+		hw[6] = be16_to_cpu(t->dport);
+		return 7;
+	}
 }
 
 /* Hash slot of a tuple in bank 0 (0-255) and bank 1 (256-383).  The key is
@@ -237,12 +296,12 @@ static void zx_ppe_halfwords(const struct zx_ppe_tuple *t, u16 hw[7])
 static void zx_ppe_slots(const struct zx_ppe_tuple *t, u16 slot[2])
 {
 	u8 key[45] = {};
-	u16 hw[7];
-	int i;
+	u16 hw[19];
+	int i, n;
 
-	zx_ppe_halfwords(t, hw);
-	zx_ppe_put_bits(key, 23, 8, ZX_PPE_V4_RULE);
-	for (i = 0; i < 7; i++)
+	n = zx_ppe_halfwords(t, hw);
+	zx_ppe_put_bits(key, 23, 8, t->v6 ? ZX_PPE_V6_RULE : ZX_PPE_V4_RULE);
+	for (i = 0; i < n; i++)
 		zx_ppe_put_bits(key, 33 + 16 * i, 16, hw[i]);
 	slot[0] = zx_ppe_crc(0x04c11db7, key, sizeof(key)) & 0xff;
 	slot[1] = ZX_PPE_HASH0_SIZE + (zx_ppe_crc(0x1edc6f41, key, sizeof(key)) & 0x7f);
@@ -250,32 +309,38 @@ static void zx_ppe_slots(const struct zx_ppe_tuple *t, u16 slot[2])
 
 /*
  * Classifier entry: rewrite index, egress port and forward flag, then the
- * key. Words 1-3 are the same constants in every entry of the stock
- * firmware, and so is the 0x44 in word 0.
+ * key.  Word 0's 0x44 and words 1-2 are the same constants in every entry
+ * of the stock firmware.  Word 3 holds the low nibble of the extract rule
+ * id (its high nibble is in the first key byte) and word 1 the frame length
+ * change.  IPv6 entries have 19 key halfwords (15 words), IPv4 7 (9 words).
  */
-static void zx_ppe_hash_entry(const struct zx_ppe_tuple *t, u16 flow, int brport,
-			      int len_delta, u32 w[9])
+static int zx_ppe_hash_entry(const struct zx_ppe_tuple *t, u16 flow, int brport,
+			     int len_delta, u32 w[15])
 {
-	u8 key[20] = {};
-	u16 hw[7];
-	int i;
+	u8 rule = t->v6 ? ZX_PPE_V6_RULE : ZX_PPE_V4_RULE;
+	u8 key[44] = {};
+	u16 hw[19];
+	int i, n, key_words;
 
-	zx_ppe_halfwords(t, hw);
-	/* valid, extract index 9, upstream */
-	zx_ppe_put_bits(key, 0, 8, 0x40 | ZX_PPE_V4_INDEX);
-	for (i = 0; i < 7; i++)
+	n = zx_ppe_halfwords(t, hw);
+	/* valid, extract rule id (high nibble), upstream */
+	zx_ppe_put_bits(key, 0, 8, 0x40 | (rule >> 4));
+	for (i = 0; i < n; i++)
 		zx_ppe_put_bits(key, 24 + 16 * i, 16, hw[i]);
 	w[0] = FIELD_PREP(ZX_CLA_W0_FLOW, flow) | ZX_CLA_W0_FWD |
 	       FIELD_PREP(ZX_CLA_W0_EGRESS, brport) | ZX_CLA_W0_BITS;
 	/* bits 9-13: frame length change, 4-byte units, sign-magnitude */
 	w[1] = 0xfa11c000 | (abs(len_delta) / 4 | (len_delta < 0 ? 0x10 : 0)) << 9;
 	w[2] = 0x00000608;
-	w[3] = 0x80000000;
-	for (i = 0; i < 5; i++)
+	w[3] = (u32)(rule & 0xf) << 28;
+	key_words = t->v6 ? 11 : 5;
+	for (i = 0; i < key_words; i++)
 		w[4 + i] = get_unaligned_le32(key + 4 * i);
+	return 4 + key_words;
 }
 
 struct zx_ppe_rewrite {
+	bool	is_v6;
 	bool	sip, dip, sport, dport;
 	__be16	new_sport, new_dport;
 	u8	subnet;
@@ -294,9 +359,9 @@ static void zx_ppe_flow_entry(const struct zx_ppe_rewrite *r, u32 w[3])
 		zx_ppe_put_bits(b, 2, 16, be16_to_cpu(r->new_dport));
 	if (r->sport)
 		zx_ppe_put_bits(b, 18, 16, be16_to_cpu(r->new_sport));
-	zx_ppe_put_bits(b, 34, 1, 1);			/* decrement TTL */
-	zx_ppe_put_bits(b, 35, 1, 1);			/* update L4 checksum */
-	zx_ppe_put_bits(b, 36, 1, 1);			/* update IP checksum */
+	zx_ppe_put_bits(b, 34, 1, 1);			/* decrement TTL / hop limit */
+	zx_ppe_put_bits(b, 35, 1, !r->is_v6);		/* update L4 checksum */
+	zx_ppe_put_bits(b, 36, 1, !r->is_v6);		/* update IPv4 checksum */
 	zx_ppe_put_bits(b, 37, 1, r->dport);
 	zx_ppe_put_bits(b, 38, 1, r->sport);
 	zx_ppe_put_bits(b, 39, 1, r->dip);
@@ -389,6 +454,85 @@ static u32 zx_ppe_up_key(u8 proto, __be32 saddr, __be32 daddr, __be16 sport, __b
 			    ((__force u32)sport << 16 | (__force u32)dport) ^ proto, 0);
 }
 
+static void zx_ppe_entry_remove(struct zx_eth_adapter *adapter,
+				struct zx_ppe_entry *e);
+static void zx_ppe_entry_free(struct zx_eth_adapter *adapter, struct zx_ppe_entry *e);
+
+/* Whether the hardware hit flag of the entry is set (it is not cleared) */
+static bool zx_ppe_entry_hit(struct zx_eth_adapter *adapter, struct zx_ppe_entry *e)
+{
+	u32 hit;
+
+	if (zx_pp_read_word0(adapter, ZX_CLA_BASE, ZX_CLA_AGING, e->hash, &hit))
+		return true;	/* unreadable: assume it is in use */
+	return hit & 1;
+}
+
+/*
+ * How good a victim an entry is for a new flow of @proto (lower is better,
+ * -1: keep it): UDP entries first, ones not hit since the last read before
+ * the ones still in use, then TCP entries idle for a while (for a TCP flow
+ * only).  UDP flows never evict TCP entries.
+ */
+static int zx_ppe_victim_rank(struct zx_eth_adapter *adapter,
+			      struct zx_ppe_entry *e, u8 proto)
+{
+	if (e->proto == IPPROTO_UDP)
+		return zx_ppe_entry_hit(adapter, e) ? 1 : 0;
+	/* Only read the slow hardware hit flag when the software timestamp
+	 * already allows the eviction and the new flow could take a TCP entry.
+	 */
+	if (proto == IPPROTO_TCP &&
+	    time_after(jiffies, e->last_used + ZX_PPE_TCP_IDLE_EVICT) &&
+	    !zx_ppe_entry_hit(adapter, e))
+		return 2;
+	return -1;
+}
+
+/*
+ * Best victim among all entries, or only the occupants of hash slots @s0 and
+ * @s1 when those are >= 0.
+ */
+static struct zx_ppe_entry *zx_ppe_find_victim(struct zx_eth_adapter *adapter,
+					       u8 proto, int s0, int s1)
+{
+	struct zx_ppe_entry *best = NULL;
+	int i, best_rank = -1;
+	unsigned long best_when = 0;
+
+	for (i = 0; i < ZX_PPE_HASH_SIZE; i++) {
+		struct zx_ppe_entry *e;
+		int rank;
+
+		if (s0 >= 0 && i != s0 && i != s1)
+			continue;
+		e = adapter->ppe_by_hash[i];
+		if (!e)
+			continue;
+		rank = zx_ppe_victim_rank(adapter, e, proto);
+		if (rank < 0)
+			continue;
+		if (best_rank >= 0 && (rank > best_rank ||
+				       (rank == best_rank &&
+					!time_before(e->last_used, best_when))))
+			continue;
+		best = e;
+		best_rank = rank;
+		best_when = e->last_used;
+	}
+	return best;
+}
+
+/* Drop an offloaded entry to make room; the kernel keeps its software flow */
+static void zx_ppe_entry_evict(struct zx_eth_adapter *adapter,
+			       struct zx_ppe_entry *e)
+{
+	rhashtable_remove_fast(&adapter->ppe_flows, &e->node, zx_ppe_ht_params);
+	zx_ppe_entry_remove(adapter, e);
+	zx_ppe_entry_free(adapter, e);
+	adapter->ppe_evicted++;
+}
+
 int zx_ppe_flow_add(struct zx_eth_adapter *adapter,
 			   struct flow_cls_offload *f)
 {
@@ -406,7 +550,7 @@ int zx_ppe_flow_add(struct zx_eth_adapter *adapter,
 	u16 sid = 0;
 	u16 slot[2];
 	u32 w[17];
-	int i, ret, brport, subnet, flow, nh;
+	int i, ret, brport, subnet, flow, nh, hash_words;
 
 	if (rhashtable_lookup_fast(&adapter->ppe_flows, &f->cookie, zx_ppe_ht_params))
 		return -EEXIST;
@@ -456,30 +600,49 @@ int zx_ppe_flow_add(struct zx_eth_adapter *adapter,
 		struct flow_match_control match;
 
 		flow_rule_match_control(rule, &match);
-		if (match.key->addr_type != FLOW_DISSECTOR_KEY_IPV4_ADDRS)
+		if (match.key->addr_type == FLOW_DISSECTOR_KEY_IPV4_ADDRS)
+			t.v6 = false;
+		else if (match.key->addr_type == FLOW_DISSECTOR_KEY_IPV6_ADDRS)
+			t.v6 = true;
+		else
 			return -EOPNOTSUPP;
 	} else {
 		return -EOPNOTSUPP;
 	}
+	if (t.v6 && (!adapter->ppe_ipv6_active || up))
+		return -EOPNOTSUPP;
 
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC)) {
 		struct flow_match_basic match;
 
 		flow_rule_match_basic(rule, &match);
-		if (match.key->n_proto != htons(ETH_P_IP))
+		if (match.key->n_proto != htons(t.v6 ? ETH_P_IPV6 : ETH_P_IP))
 			return -EOPNOTSUPP;
 		t.proto = match.key->ip_proto;
 	}
 	if (t.proto != IPPROTO_TCP && t.proto != IPPROTO_UDP)
 		return -EOPNOTSUPP;
 
-	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV4_ADDRS) ||
-	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS))
+	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS))
 		return -EOPNOTSUPP;
-	{
+	if (t.v6) {
+		struct flow_match_ipv6_addrs addrs;
+		struct flow_match_ports ports;
+
+		if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV6_ADDRS))
+			return -EOPNOTSUPP;
+		flow_rule_match_ipv6_addrs(rule, &addrs);
+		flow_rule_match_ports(rule, &ports);
+		t.saddr6 = addrs.key->src;
+		t.daddr6 = addrs.key->dst;
+		t.sport = ports.key->src;
+		t.dport = ports.key->dst;
+	} else {
 		struct flow_match_ipv4_addrs addrs;
 		struct flow_match_ports ports;
 
+		if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV4_ADDRS))
+			return -EOPNOTSUPP;
 		flow_rule_match_ipv4_addrs(rule, &addrs);
 		flow_rule_match_ports(rule, &ports);
 		t.saddr = addrs.key->src;
@@ -489,17 +652,21 @@ int zx_ppe_flow_add(struct zx_eth_adapter *adapter,
 	}
 	new_saddr = t.saddr;
 	new_daddr = t.daddr;
+	rw.is_v6 = t.v6;
 	rw.new_sport = t.sport;
 	rw.new_dport = t.dport;
 
 	flow_action_for_each(i, act, &rule->action) {
 		switch (act->id) {
 		case FLOW_ACTION_MANGLE:
+			/* IPv6 flows are offloaded without address or port rewrites */
 			switch (act->mangle.htype) {
 			case FLOW_ACT_MANGLE_HDR_TYPE_ETH:
 				zx_ppe_mangle_eth(act, &eth);
 				break;
 			case FLOW_ACT_MANGLE_HDR_TYPE_IP4:
+				if (t.v6)
+					return -EOPNOTSUPP;
 				/* the value holds the address in network order */
 				if (act->mangle.offset == offsetof(struct iphdr, saddr))
 					new_saddr = (__force __be32)act->mangle.val;
@@ -508,10 +675,15 @@ int zx_ppe_flow_add(struct zx_eth_adapter *adapter,
 				else
 					return -EOPNOTSUPP;
 				break;
+			case FLOW_ACT_MANGLE_HDR_TYPE_IP6:
+				return -EOPNOTSUPP;
 			case FLOW_ACT_MANGLE_HDR_TYPE_TCP:
 			case FLOW_ACT_MANGLE_HDR_TYPE_UDP: {
-				u32 val = be32_to_cpu((__force __be32)act->mangle.val);
+				u32 val;
 
+				if (t.v6)
+					return -EOPNOTSUPP;
+				val = be32_to_cpu((__force __be32)act->mangle.val);
 				if (act->mangle.offset == 0) {
 					if (act->mangle.mask == ~(__force u32)cpu_to_be32(0xffff))
 						rw.new_dport = cpu_to_be16(val);
@@ -544,8 +716,11 @@ int zx_ppe_flow_add(struct zx_eth_adapter *adapter,
 		}
 	}
 
-	/* PPPoE to PPPoE is not handled; upstream UDP has no MTU check */
-	if ((pppoe_in && sid) || (sid && t.proto == IPPROTO_UDP))
+	/* PPPoE to PPPoE is not handled; upstream UDP has no MTU check; IPv6 over
+	 * PPPoE is not handled either
+	 */
+	if ((pppoe_in && sid) || (sid && t.proto == IPPROTO_UDP) ||
+	    (t.v6 && (pppoe_in || sid)))
 		return -EOPNOTSUPP;
 
 	if (!odev)
@@ -575,10 +750,48 @@ int zx_ppe_flow_add(struct zx_eth_adapter *adapter,
 	rw.dport = rw.new_dport != t.dport;
 
 	zx_ppe_slots(&t, slot);
-	if (!test_bit(slot[0], adapter->ppe_hash_used))
+	if (!test_bit(slot[0], adapter->ppe_hash_used)) {
 		slot[1] = slot[0];
-	else if (test_bit(slot[1], adapter->ppe_hash_used))
+	} else if (!test_bit(slot[1], adapter->ppe_hash_used)) {
+		/* slot[1] as computed */
+	} else if (zx_ppe_evict) {
+		struct zx_ppe_entry *v;
+
+		v = zx_ppe_find_victim(adapter, t.proto, slot[0], slot[1]);
+		if (!v)
+			return -EBUSY;
+		slot[1] = v->hash;
+		zx_ppe_entry_evict(adapter, v);
+	} else {
 		return -EBUSY;
+	}
+
+	if (zx_ppe_evict) {
+		int reserve = t.proto == IPPROTO_UDP ? zx_ppe_tcp_reserve : 0;
+
+		if (reserve < 0)
+			reserve = 0;
+		if (adapter->ppe_count >= ZX_PPE_FLOWS - 1 - reserve) {
+			int idx = t.proto == IPPROTO_UDP ? 1 : 0;
+			struct zx_ppe_entry *v;
+
+			if (time_before(jiffies, adapter->ppe_novictim_until[idx])) {
+				adapter->ppe_scan_skips++;
+				return -ENOSPC;
+			}
+			adapter->ppe_scans++;
+			v = zx_ppe_find_victim(adapter, t.proto, -1, -1);
+			if (t.proto == IPPROTO_UDP && v &&
+			    zx_ppe_victim_rank(adapter, v, t.proto) != 0)
+				v = NULL;	/* replace idle UDP only */
+			if (!v) {
+				adapter->ppe_novictim_until[idx] =
+					jiffies + ZX_PPE_VICTIM_BACKOFF;
+				return -ENOSPC;
+			}
+			zx_ppe_entry_evict(adapter, v);
+		}
+	}
 
 	e = kzalloc_obj(*e);
 	if (!e)
@@ -616,11 +829,11 @@ int zx_ppe_flow_add(struct zx_eth_adapter *adapter,
 	ret = zx_pp_write(adapter, ZX_CLA_BASE, ZX_CLA_AGING, slot[1], w, 0);
 	if (ret)
 		goto err_nh;
-	zx_ppe_hash_entry(&t, flow, brport,
-			  pppoe_in ? -ZX_PPE_PPPOE_HLEN : sid ? ZX_PPE_PPPOE_HLEN : 0, w);
+	hash_words = zx_ppe_hash_entry(&t, flow, brport,
+				       pppoe_in ? -ZX_PPE_PPPOE_HLEN : sid ? ZX_PPE_PPPOE_HLEN : 0, w);
 	ret = zx_pp_write(adapter, ZX_CLA_BASE,
 			  slot[1] < ZX_PPE_HASH0_SIZE ? ZX_CLA_HASH0 : ZX_CLA_HASH1,
-			  slot[1] % ZX_PPE_HASH0_SIZE, w, 9);
+			  slot[1] % ZX_PPE_HASH0_SIZE, w, hash_words);
 	if (ret)
 		goto err_nh;
 
@@ -629,10 +842,15 @@ int zx_ppe_flow_add(struct zx_eth_adapter *adapter,
 	e->flow = flow;
 	e->nh = nh;
 	e->subnet = subnet;
+	e->proto = t.proto;
+	e->last_used = jiffies;
 	ret = rhashtable_insert_fast(&adapter->ppe_flows, &e->node, zx_ppe_ht_params);
 	if (ret)
 		goto err_entry;
 	set_bit(e->hash, adapter->ppe_hash_used);
+	adapter->ppe_by_hash[e->hash] = e;
+	if (t.proto == IPPROTO_UDP)
+		adapter->ppe_udp_count++;
 	adapter->ppe_count++;
 	if (up) {
 		e->up = true;
@@ -670,6 +888,9 @@ static void zx_ppe_entry_remove(struct zx_eth_adapter *adapter,
 		    e->hash % ZX_PPE_HASH0_SIZE, NULL, 0);
 	zx_pp_write(adapter, ZX_CLA_BASE, ZX_CLA_AGING, e->hash, NULL, 0);
 	clear_bit(e->hash, adapter->ppe_hash_used);
+	adapter->ppe_by_hash[e->hash] = NULL;
+	if (e->proto == IPPROTO_UDP)
+		adapter->ppe_udp_count--;
 	clear_bit(e->flow, adapter->ppe_flow_used);
 	clear_bit(e->nh, adapter->ppe_nh_used);
 	zx_ppe_subnet_put(adapter, e->subnet);
@@ -729,6 +950,7 @@ int zx_ppe_flow_stats(struct zx_eth_adapter *adapter,
 	if (zx_pp_read_word0(adapter, ZX_CLA_BASE, ZX_CLA_AGING, e->hash, &hit))
 		return -ETIMEDOUT;
 	if (hit & 1) {
+		e->last_used = jiffies;
 		f->stats.lastused = jiffies;
 		zx_pp_write(adapter, ZX_CLA_BASE, ZX_CLA_AGING, e->hash, NULL, 0);
 	}
@@ -744,6 +966,22 @@ static const u32 zx_ppe_v4_index[5] = {
 static const u32 zx_ppe_v4_rule[16] = {
 	0x22038608, 0x000058a1, 0, 0, 0xf00ff000, 0xffffffff, 0xffffffff,
 	0x0fffffff, 0, 0, 0, 0, 0, 0, 0x00700000, 0x00092492,
+};
+
+/* IPv6 TCP/UDP: extract index 10 (slot 2 -> rule 2), and rule 2 with its 19
+ * windows: Next Header at offset 6 (masked to the high byte), the 8 source
+ * and 8 destination address halfwords at offsets 8..38 and the L4 ports at
+ * offsets 40 and 42 (third format byte of every window is 3 = IPv6 offset).
+ */
+static const u32 zx_ppe_v6_index[5] = {
+	0x03020100, 0x07060504, 0x0b0a0908, 0x0f0e0d0c,
+	0x00150004,	/* bit 2: slot 2 (rule 2); nomatch -> CPU */
+};
+
+static const u32 zx_ppe_v6_rule[17] = {
+	0xe1828406, 0x16284880, 0x01e3868c, 0x94264889, 0xfff0000a, 0xffffffff,
+	0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
+	0xffffffff, 0x0fffffff, 0x01300000, 0xdb6db6db, 0x00db6db6,
 };
 
 static const u32 zx_ppe_sub[2] = { 0xfc000000, 0x00001fff };
@@ -788,37 +1026,36 @@ static const u32 zx_ppe_regs[4] = { 0x38c088, 0x38c094, 0x38c098, 0x39c034 };
 static const u32 zx_ppe_reg_vals[4] = { 0x7fff, 4, 0x7fff7fff, 0x3d };
 
 /*
- * Traps that send frames to the CPU before the flow lookup: the IPv4
- * ethertype trap, and the registered packet class for TCP segments without
- * payload (trap reason 0x2c), which would send every pure ACK of an
- * offloaded connection through the software path.  Both are off while
- * offload is active.  SYN, FIN and RST still reach the CPU, so conntrack
- * sees connections open and close.  Frames for the router, broadcast,
- * multicast and unknown unicast still reach the CPU through the other traps.
+ * Traps that send frames to the CPU before the flow lookup: the IPv4 and
+ * IPv6 ethertype traps, and the registered packet class for TCP segments
+ * without payload (trap reason 0x2c), which would send every pure ACK of an
+ * offloaded connection through the software path.  All are off while offload
+ * is active.  SYN, FIN and RST still reach the CPU, so conntrack sees
+ * connections open and close.  Frames for the router, broadcast, multicast
+ * and unknown unicast still reach the CPU through the other traps, and a
+ * routed frame the classifier has no flow for goes to the CPU through the
+ * extract index's nomatch action.
  *
- * The IPv6 ethertype trap follows the same rule EXCEPT it never goes off
- * while the PPE is active.  With offload on, zx_update_mac_tables() moves
- * our MACs into the ONU routed table and empties the trap-DMAC table, and
- * the classifier holds IPv4 rules only (zx_ppe_v4_index/zx_ppe_v4_rule):
- * with the IPv6 trap off too, an IPv6 frame addressed to the router is left
- * with no path to the CPU at all - measured on hardware as "TCP connect ok,
- * zero payload, timeout" for every IPv6 connection (known-issues
- * PPE-IPV6-TCP; zwzzrl fork, 2026-10-27).  The trap fires before the flow
- * lookup, so IPv6 keeps working over the software path - bridged LAN-to-LAN
- * IPv6 included - while IPv4 keeps the PPE.  With the PPE off, hardware LAN
- * switching wants the trap off as before; IPv6 then reaches the CPU through
- * the trap-DMAC table by MAC.
+ * The IPv6 ethertype trap only goes off once the IPv6 extract rule
+ * (zx_ppe_v6_index/zx_ppe_v6_rule) is loaded.  Without it, with offload
+ * active zx_update_mac_tables() has moved our MACs into the ONU routed table
+ * and emptied the trap-DMAC table, so an IPv6 frame addressed to the router
+ * would have no path to the CPU at all - measured on hardware as "TCP
+ * connect ok, zero payload, timeout" (known-issues PPE-IPV6-TCP; zwzzrl
+ * fork, 2026-10-27).  ppe_ipv6=0 keeps IPv6 on the software path that way.
+ * With the PPE off, hardware LAN switching wants the traps off as before.
  */
 void zx_update_traps(struct zx_eth_adapter *adapter)
 {
 	void __iomem *base = adapter->base;
-	bool sw, fwd, v6;
+	bool sw, ppe, fwd, v6;
 	u32 val;
 
 	spin_lock(&adapter->trap_lock);
 	sw = READ_ONCE(adapter->sw_members);
-	fwd = READ_ONCE(adapter->ppe_active) || sw;
-	v6 = READ_ONCE(adapter->ppe_active) || !sw;
+	ppe = READ_ONCE(adapter->ppe_active);
+	fwd = ppe || sw;
+	v6 = ppe ? !READ_ONCE(adapter->ppe_ipv6_active) : !sw;
 	writel((fwd ? 0 : ETH_P_IP << 16) | (v6 ? ETH_P_IPV6 : 0),
 	       base + ZX_SPA_TRAP_ETH_TYPE);
 	val = readl(base + ZX_SPA_UP_REG_PKT_EN + 8);
@@ -872,9 +1109,9 @@ void zx_update_mac_tables(struct zx_eth_adapter *adapter)
 
 /*
  * Routed frames must reach the classifier: mark our MACs as routed (ONU
- * MAC table) and stop trapping IPv4 and frames to our MACs straight to the
- * CPU.  IPv6, ARP and VLAN tagged frames stay trapped.  Frames the
- * classifier does not know still go to the CPU.
+ * MAC table) and stop trapping IPv4 (and IPv6 when its extract rule is
+ * loaded) straight to the CPU.  ARP and VLAN tagged frames stay trapped.
+ * Frames the classifier does not know still go to the CPU.
  */
 static int zx_ppe_start(struct zx_eth_adapter *adapter)
 {
@@ -887,6 +1124,10 @@ static int zx_ppe_start(struct zx_eth_adapter *adapter)
 	bitmap_zero(adapter->ppe_hash_used, ZX_PPE_HASH_SIZE);
 	bitmap_zero(adapter->ppe_flow_used, ZX_PPE_FLOWS);
 	bitmap_zero(adapter->ppe_nh_used, ZX_PPE_NEXT_HOPS);
+	memset(adapter->ppe_by_hash, 0, sizeof(adapter->ppe_by_hash));
+	adapter->ppe_udp_count = 0;
+	adapter->ppe_novictim_until[0] = jiffies;
+	adapter->ppe_novictim_until[1] = jiffies;
 
 	for (i = 0; i < ARRAY_SIZE(zx_ppe_regs); i++) {
 		adapter->ppe_saved[i] = readl(base + zx_ppe_regs[i]);
@@ -904,6 +1145,12 @@ static int zx_ppe_start(struct zx_eth_adapter *adapter)
 	if (!ret)
 		ret = zx_pp_write(adapter, ZX_CLA_BASE, ZX_CLA_EXTRA_INDEX,
 				  ZX_PPE_V4_INDEX, zx_ppe_v4_index, 5);
+	if (!ret && zx_ppe_ipv6)
+		ret = zx_pp_write(adapter, ZX_CLA_BASE, ZX_CLA_EXTRA_RULE,
+				  ZX_PPE_V6_RULE, zx_ppe_v6_rule, 17);
+	if (!ret && zx_ppe_ipv6)
+		ret = zx_pp_write(adapter, ZX_CLA_BASE, ZX_CLA_EXTRA_INDEX,
+				  ZX_PPE_V6_INDEX, zx_ppe_v6_index, 5);
 	if (ret) {
 		for (i = 0; i < ARRAY_SIZE(zx_ppe_regs); i++)
 			writel(adapter->ppe_saved[i], base + zx_ppe_regs[i]);
@@ -911,9 +1158,12 @@ static int zx_ppe_start(struct zx_eth_adapter *adapter)
 	}
 
 	adapter->ppe_active = true;
+	adapter->ppe_ipv6_active = zx_ppe_ipv6;
 	zx_update_mac_tables(adapter);
 	zx_update_traps(adapter);
 	dev_info(adapter->dev, "hardware flow offload enabled\n");
+	if (adapter->ppe_ipv6_active)
+		dev_info(adapter->dev, "IPv6 flow offload enabled\n");
 	return 0;
 }
 
@@ -932,11 +1182,16 @@ static void zx_ppe_stop(struct zx_eth_adapter *adapter)
 
 	/* back to trapping everything, then drop the tables */
 	adapter->ppe_active = false;
+	adapter->ppe_ipv6_active = false;
 	zx_update_traps(adapter);
 	zx_update_mac_tables(adapter);
 
 	rhashtable_free_and_destroy(&adapter->ppe_flows, zx_ppe_flush, adapter);
 	rhashtable_init(&adapter->ppe_flows, &zx_ppe_ht_params);
+	memset(adapter->ppe_by_hash, 0, sizeof(adapter->ppe_by_hash));
+	adapter->ppe_udp_count = 0;
+	zx_pp_write(adapter, ZX_CLA_BASE, ZX_CLA_EXTRA_INDEX, ZX_PPE_V6_INDEX, NULL, 0);
+	zx_pp_write(adapter, ZX_CLA_BASE, ZX_CLA_EXTRA_RULE, ZX_PPE_V6_RULE, NULL, 0);
 	zx_pp_write(adapter, ZX_CLA_BASE, ZX_CLA_EXTRA_INDEX, ZX_PPE_V4_INDEX, NULL, 0);
 	zx_pp_write(adapter, ZX_CLA_BASE, ZX_CLA_EXTRA_RULE, ZX_PPE_V4_RULE, NULL, 0);
 	for (i = 0; i < ARRAY_SIZE(zx_ppe_regs); i++)

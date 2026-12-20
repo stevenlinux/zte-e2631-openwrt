@@ -200,6 +200,9 @@
 /* IPv4 TCP/UDP: extract index 9 and its rule; hashed with this rule id */
 #define ZX_PPE_V4_INDEX		9
 #define ZX_PPE_V4_RULE		0x98
+/* IPv6 TCP/UDP: extract index 10, slot 2 -> rule 2 (mem_ctrl = 0) */
+#define ZX_PPE_V6_INDEX		10
+#define ZX_PPE_V6_RULE		2
 
 /* Word 0 of a classifier hash entry */
 #define ZX_CLA_W0_FLOW		GENMASK(31, 25)	/* packet modifier rewrite index */
@@ -248,6 +251,7 @@
 #define ZX_DMA_TX_DONE		(ZX_DMA_BASE + 0x68)
 
 struct zx_eth_adapter;
+struct zx_ppe_entry;
 
 /* One net_device per switch port: ports 0-3 LAN, port 4 WAN */
 #define ZX_NUM_PORTS		5
@@ -335,11 +339,18 @@ struct zx_eth_adapter {
 	/* Hardware flow offload (packet processor NAT) */
 	struct mutex		ppe_lock;
 	bool			ppe_active;
+	bool			ppe_ipv6_active;	/* IPv6 extract rule loaded */
 	int			ppe_users;	/* bound flowtables */
 	struct rhashtable	ppe_flows;
 	DECLARE_BITMAP(ppe_hash_used, ZX_PPE_HASH_SIZE);
 	DECLARE_BITMAP(ppe_flow_used, ZX_PPE_FLOWS);
 	DECLARE_BITMAP(ppe_nh_used, ZX_PPE_NEXT_HOPS);
+	struct zx_ppe_entry	*ppe_by_hash[ZX_PPE_HASH_SIZE];	/* occupant of a hash slot */
+	u32			ppe_udp_count;	/* UDP flows in the table */
+	u32			ppe_evicted;	/* flows dropped for a new one */
+	u32			ppe_scans;	/* full-table victim scans */
+	u32			ppe_scan_skips;	/* ... skipped by the backoff */
+	unsigned long		ppe_novictim_until[2];	/* jiffies, 0 TCP 1 UDP */
 	struct {
 		u8	mac[ETH_ALEN];
 		__be32	ip;

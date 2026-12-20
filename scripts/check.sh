@@ -86,7 +86,7 @@ g_dts() {
 		return 77
 	fi
 	node "$E2631_KIT/tools/dts_lint.mjs" \
-		"$E2631_KIT/overlay/target/linux/sanechips/dts/zx279128s-zte-zxhn-e2631.dts" \
+		"$E2631_KIT/overlay/target/linux/sanechips/dts/zx279128s-zte-zxhn-e2633.dts" \
 		"$E2631_TREE/target/linux/sanechips/patches-6.18" \
 		"$E2631_TREE/target/linux/sanechips/dts" \
 		"$E2631_KIT/overlay/target/linux/sanechips/patches-6.18"

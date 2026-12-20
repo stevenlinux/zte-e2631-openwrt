@@ -9,7 +9,7 @@ set -u
 LOG=$E2631_WORK/out/inspect-rootfs.log
 exec >"$LOG" 2>&1
 W=/tmp/finalroot
-P=${1:-$E2631_WORK/out/gen1/payload/sysupgrade-zte_zxhn-e2631}
+P=${1:-$E2631_WORK/out/gen1/payload/sysupgrade-zte_zxhn-e2633}
 U=$(ls -d $E2631_TREE/staging_dir/host/bin/unsquashfs* | head -1)
 
 # Extract FIRST. This script used to read /tmp/finalroot without ever populating it, so every

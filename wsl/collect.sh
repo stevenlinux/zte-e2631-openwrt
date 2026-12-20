@@ -3,7 +3,7 @@
 # Collect a finished local build into a directory that
 #   node build/host/release.mjs --dir <this dir>   (run from the workspace root)
 # accepts. The file names mirror the CI workflow's "collect the artifacts"
-# step on purpose: both verifiers key off kernel / root / e2631.dtb /
+# step on purpose: both verifiers key off kernel / root / e2633.dtb /
 # config-<version>, so a locally built image gets screened exactly like an
 # artifact from Actions.
 set -e
@@ -19,9 +19,9 @@ cp "$B"/config-* "$OUTD"/ 2>/dev/null || true
 
 # The board .dtb on its own, so boot readiness is checked against the structure
 # the kernel actually sees rather than the .dts source.
-DTB=$(find "$SRC/build_dir" -maxdepth 6 -name 'image-zx279128s-zte-zxhn-e2631.dtb' | head -1)
+DTB=$(find "$SRC/build_dir" -maxdepth 6 -name 'image-zx279128s-zte-zxhn-e2633.dtb' | head -1)
 test -n "$DTB" || { echo "no built board dtb found" >&2; exit 1; }
-cp "$DTB" "$OUTD/e2631.dtb"
+cp "$DTB" "$OUTD/e2633.dtb"
 
 # The kernel's merged .config. bin/targets carries no config-* in this tree and
 # the top-level .config hides the symbols only the target config file sets -

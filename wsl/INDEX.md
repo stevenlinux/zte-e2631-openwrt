@@ -18,7 +18,7 @@ split is why some checks are two commands instead of one.
 | `check-kit.sh` | the gates the retired CI used to run: compile the slot tool with `-Werror`, then have it accept a synthesized package and reject one byte altered. Needs `node build/tools/make_fixture.mjs out/fixture` first (Windows side) |
 | `build.sh` | full local `make world`, with the download workarounds in README.md |
 | `build-gen1.sh` | the same, pinned to what shipped on the board: sync -> apply -> `package/kernel/mt76/{clean,download,prepare}` -> witnesses -> `target/linux/{clean,prepare}` -> witnesses -> `make world` -> `collect.sh` -> copy to `out/gen1` |
-| `collect.sh <out-dir>` | lay the result out the way the packaged artifact does (`kernel` / `root` / `e2631.dtb` / `config-6.18` / `e2631-fwslot`), for `node build/host/release.mjs --dir <out-dir>` |
+| `collect.sh <out-dir>` | lay the result out the way the packaged artifact does (`kernel` / `root` / `e2633.dtb` / `config-6.18` / `e2631-fwslot`), for `node build/host/release.mjs --dir <out-dir>` |
 | `build-regprobe.sh` | build the FW_STATE probe module against the exact kernel we ship (the `/dev/mem` replacement) |
 | `probe.sh`, `killbuild.sh` | "which phase is the build in, is it still running" / stop it (patterns bracketed so the killer cannot kill itself) |
 | `segdl.sh`, `parget.sh` | segmented parallel GET for distfiles |

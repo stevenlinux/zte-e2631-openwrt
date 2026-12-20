@@ -70,7 +70,7 @@ const _now = new Date();
 const BUILD = arg('--build', envv('E2631_BUILD')) ||
   `${_now.getFullYear()}${String(_now.getMonth() + 1).padStart(2, '0')}${String(_now.getDate()).padStart(2, '0')}`;
 const OUT = abs(arg('--out', 'out/e2631-openwrt-factory.bin'));
-const DTS = path.join(REPO, 'overlay/target/linux/sanechips/dts/zx279128s-zte-zxhn-e2631.dts');
+const DTS = path.join(REPO, 'overlay/target/linux/sanechips/dts/zx279128s-zte-zxhn-e2633.dts');
 const LOCAL = arg('--dir') ? abs(arg('--dir')) : '';	// a directory already holding kernel/root
 if (!run && !LOCAL) {
   console.error('usage: release.mjs --dir <build dir> --template <official.bin> [--out f]');
@@ -192,7 +192,7 @@ const crypto = await import('node:crypto');
 // stop a boot: root= vs the partition order, built-in flash/squashfs drivers,
 // the command line that has to beat the vendor bootargs, USB and watchdog nodes.
 const has = (pred) => files.some((f) => pred(path.basename(f)));
-const missing = [['e2631.dtb', (b) => b === 'e2631.dtb'],
+const missing = [['e2633.dtb', (b) => b === 'e2633.dtb'],
   ['config-<kernel version>', (b) => /^config-[0-9]/.test(b)]]
   .filter(([, p]) => !has(p)).map(([n]) => n);
 if (missing.length) {

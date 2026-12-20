@@ -9,7 +9,7 @@
 //   node build/tools/verify_img.mjs <dir> [--tree <openwrt tree>]
 //     <dir>/payload/kernel          uImage with the 32-byte ZTE slot marker
 //     <dir>/payload/root            squashfs root filesystem
-//     <dir>/e2631.dtb               the board .dtb as the kernel sees it
+//     <dir>/e2633.dtb               the board .dtb as the kernel sees it
 //     <dir>/config-*                the built kernel .config
 //     --tree  an OpenWrt tree to read target/linux/*/config-* fragments from
 //             (a second witness for the config-side checks), with
@@ -159,7 +159,7 @@ const regList = (node, ac = 1, sc = 1) => {
 const pick = (exact, loose) => find(exact) || files.find((f) => loose.test(path.basename(f)));
 const kernelFile = pick(/payload\/kernel$/, /^kernel$/);
 const rootFile = pick(/payload\/root$/, /^root$/);
-const dtbFile = pick(/e2631\.dtb$/, /dtb$/);
+const dtbFile = pick(/e2633\.dtb$/, /dtb$/);
 const confFile = pick(/(^|\/)config-[0-9]/, /^config-[0-9]/);
 for (const [what, f] of [['kernel', kernelFile], ['root', rootFile]])
   if (!f) { console.error(`missing ${what} in ${dir}`); process.exit(1); }
@@ -235,7 +235,7 @@ const kv = (name) => {
 };
 const isNotSet = (name) => conf.includes(`# CONFIG_${name} is not set`) || kv(name) === undefined;
 
-ok('dtb model and compatible', /E2631/i.test(sval(dtb.props.model)), cval(dtb.props.compatible));
+ok('dtb model and compatible', /E2633/i.test(sval(dtb.props.model)), cval(dtb.props.compatible));
 const mem = fdtFind(dtb, 'memory');
 const mreg = mem && regList(mem)[0];
 ok('memory is the 256 MiB this board has, at 0x40000000',

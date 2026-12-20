@@ -98,7 +98,7 @@ awk -F= '
 ' "$E2631_KIT/seed/e2631.config" "$E2631_TREE/.config" > "$E2631_TREE/.config.reseed"
 mv "$E2631_TREE/.config.reseed" "$E2631_TREE/.config"
 ( cd "$E2631_TREE" && make defconfig >/dev/null 2>&1 )
-for want in CONFIG_TARGET_DEVICE_sanechips_generic_DEVICE_zte_zxhn-e2631= \
+for want in CONFIG_TARGET_DEVICE_sanechips_generic_DEVICE_zte_zxhn-e2633= \
 	CONFIG_SOFT_FLOAT= CONFIG_PACKAGE_luci= CONFIG_PACKAGE_e2631-fwslot=; do
 	grep -q "^$want" "$E2631_TREE/.config" || die "seed check: $want missing after defconfig"
 done

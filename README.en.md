@@ -4,6 +4,8 @@
 
 An OpenWrt port for the ZTE ZXHN E2631 (ZX279128S). v1.9.1 is a migration pre-release. The candidate was tested on a unit with FORESEE F35SQA001G NAND. Check the model and [SPI-NAND variant](docs/known-issues.md#spi-nand-part-coverage) before flashing.
 
+> This fork also renames the board identity to E2633 (DTS/DTB/`board_name`=`zte,zxhn-e2633`, `model`=`ZTE ZXHN E2633`) and adds PPE IPv6 hardware offload, PPE flow eviction, and Wi-Fi upstream GSO offload. See [docs/ppe-ipv6-offload-evict-e2633-20261220.md](docs/ppe-ipv6-offload-evict-e2633-20261220.md).
+
 > [!WARNING]
 > **Flashing risks.** Flashing may prevent the router from booting, erase settings or data, or require serial recovery. Behavior can vary by hardware and NAND variant.
 >
@@ -22,9 +24,9 @@ An OpenWrt port for the ZTE ZXHN E2631 (ZX279128S). v1.9.1 is a migration pre-re
 
 | Feature | Status | Details |
 |---|---|---|
-| Wired IPv4 / IPv6 | ✅ Forwarding works | One Gigabit WAN and three Gigabit LAN ports. IPv4 supports PPE hardware offload. The CPU forwards IPv6. |
-| Wi-Fi hardware acceleration | ⚠️ Partial offload | Defaults to HE40 on 2.4 GHz and HE80 on 5 GHz. PPE/IDM accelerates eligible IPv4 traffic. The 5 GHz routed test reached about 880–890 Mbps. [Wireless test results](docs/wifi-accel.md) |
-| CPU forwarding | ✅ Available | The CPU handles IPv6 and Wi-Fi TCP upload payloads. Gigabit throughput with CPU forwarding alone is still unverified. |
+| Wired IPv4 / IPv6 | ✅ Forwarding works | One Gigabit WAN and three Gigabit LAN ports. IPv4 and IPv6 (TCP/UDP) support PPE hardware offload; idle TCP flows are evicted when the 127-entry table is full. |
+| Wi-Fi hardware acceleration | ⚠️ Partial offload | Defaults to HE40 on 2.4 GHz and HE80 on 5 GHz. PPE/IDM accelerates eligible IPv4/IPv6 flows, including Wi-Fi station upstream GSO segments. The 5 GHz routed test reached about 880–890 Mbps. [Wireless test results](docs/wifi-accel.md) |
+| CPU forwarding | ✅ Available | Handshakes/teardown, fragments/IP options, and non-offloaded flows remain on the CPU. Gigabit throughput with CPU forwarding alone is still unverified. |
 | Dual slots and extended storage | ✅ Tested | Two 28 MiB firmware slots. After initialization and extroot setup, the 47 MiB `userdata` partition mounts as UBIFS at `/overlay` on the next reboot. |
 
 ## Installation and rollback

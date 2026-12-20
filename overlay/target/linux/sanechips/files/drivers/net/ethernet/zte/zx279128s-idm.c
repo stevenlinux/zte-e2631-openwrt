@@ -57,6 +57,7 @@
 #include <linux/platform_device.h>
 #include <linux/seq_file.h>
 #include <linux/tcp.h>
+#include <net/gso.h>
 #include <net/ip.h>
 #include "zx279128s-eth.h"
 
@@ -340,9 +341,9 @@ drop:
 /*
  * NF_NETDEV_INGRESS on the Wi-Fi netdevs, before the bridge: frames of a
  * flow the PPE has an upstream entry for go to the IDM TX ring instead.
- * Only pure TCP ACKs: GRO already ran, so data segments of uploads arrive
- * merged, far beyond the IDM's 2 KiB buffers, and sending part of a flow one
- * way and the rest the other reorders it.  Connection setup and teardown,
+ * Both ACKs and payload are taken, so every packet of the flow keeps one
+ * path and order.  Uploads arrive from GRO as GSO skbs far beyond the IDM's
+ * 2 KiB buffers; they are split here first.  Connection setup and teardown,
  * expiring TTLs, fragments and IP options stay with the CPU.
  */
 static unsigned int zx_idm_up_hook(void *priv, struct sk_buff *skb,
@@ -353,10 +354,13 @@ static unsigned int zx_idm_up_hook(void *priv, struct sk_buff *skb,
 	const struct iphdr *iph;
 	const __be16 *ports;
 	struct net_device *br;
+	struct sk_buff *segs, *seg, *next;
+	int delta;
 
 	if (!READ_ONCE(adapter->ppe_up_count) || !READ_ONCE(zx_idm_up) ||
-	    skb->protocol != htons(ETH_P_IP) || skb_is_gso(skb) ||
-	    skb->len > ETH_DATA_LEN || !pskb_may_pull(skb, sizeof(*iph) + 20))
+	    skb->protocol != htons(ETH_P_IP) ||
+	    (!skb_is_gso(skb) && skb->len > ETH_DATA_LEN) ||
+	    !pskb_may_pull(skb, sizeof(*iph) + 20))
 		return NF_ACCEPT;
 	iph = ip_hdr(skb);
 	if (iph->ihl != 5 || ip_is_fragment(iph) || iph->ttl <= 1 ||
@@ -371,14 +375,32 @@ static unsigned int zx_idm_up_hook(void *priv, struct sk_buff *skb,
 
 		if (tcp_flag_word(th) & (TCP_FLAG_SYN | TCP_FLAG_FIN | TCP_FLAG_RST))
 			return NF_ACCEPT;
-		if (ntohs(iph->tot_len) != sizeof(*iph) + th->doff * 4)
-			return NF_ACCEPT;
 	}
 	ports = (const __be16 *)(iph + 1);
 	if (!zx_ppe_up_lookup(adapter, iph->protocol, iph->saddr, iph->daddr,
 			      ports[0], ports[1]))
 		return NF_ACCEPT;
-	__skb_push(skb, skb->data - skb_mac_header(skb));
+
+	delta = skb->data - skb_mac_header(skb);
+	if (skb_is_gso(skb)) {
+		/* skb_gso_segment wants the MAC header at skb->data */
+		__skb_push(skb, delta);
+		segs = __skb_gso_segment(skb, 0, false);
+		if (IS_ERR_OR_NULL(segs)) {
+			__skb_pull(skb, delta);
+			return NF_ACCEPT;
+		}
+		kfree_skb(skb);
+		skb_list_walk_safe(segs, seg, next) {
+			seg->next = NULL;
+			if (zx_idm_xmit(idm, seg))
+				idm->tx_err++;
+			else
+				idm->up_diverted++;
+		}
+		return NF_STOLEN;
+	}
+	__skb_push(skb, delta);
 	if (zx_idm_xmit(idm, skb))
 		idm->tx_err++;
 	else

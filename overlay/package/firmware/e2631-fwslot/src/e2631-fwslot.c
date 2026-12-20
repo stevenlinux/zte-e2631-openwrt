@@ -98,7 +98,7 @@
 #define H_NEW		0x1f8
 #define H_CRC2		0x1fc	/* CRC32 over [0x00:0x1fc] - covers the serial */
 
-#define PRODUCT		"ZXHN E2631 V1.0.0"
+#define PRODUCT		"ZXHN E2633 V1.0.0"
 
 /* The two firmware slots, by absolute offset in the whole flash. */
 static const uint32_t slot_start[2] = { 0x00700000, 0x02300000 };
@@ -362,11 +362,11 @@ static int cmd_userdata_state(void)
 	struct mtd m;
 
 	if (idx < 0 || mtd_sysfs_u(idx, "offset") != 0x03f00000)
-		errno = ENODEV, die("missing E2631 userdata partition");
+		errno = ENODEV, die("missing E2633 userdata partition");
 	mtd_open(&m, idx, false);
 	if (m.span != 0x02f00000 || m.info.erasesize < 64 ||
 	    m.span % m.info.erasesize)
-		errno = EINVAL, die("invalid E2631 userdata geometry");
+		errno = EINVAL, die("invalid E2633 userdata geometry");
 	puts(userdata_state(&m));
 	close(m.fd);
 	return 0;
@@ -688,7 +688,7 @@ static void package_load(struct package *p, const char *path)
 	p->size = size;
 
 	if (memcmp(p->data, outer_magic, 16))
-		errno = EINVAL, die("not an E2631 upgrade package (outer magic)");
+		errno = EINVAL, die("not an E2633 upgrade package (outer magic)");
 	hdr_ofs = 0x14 + rd32(p->data, 0x10);
 	body_ofs = hdr_ofs + VER_HDR_SIZE;
 	if (body_ofs > p->size)
@@ -971,7 +971,7 @@ static int cmd_check(const char *path)
 
 	package_load(&p, path);
 	free(p.data);
-	printf("ok: valid E2631 package for %s\n", PRODUCT);
+	printf("ok: valid E2633 package for %s\n", PRODUCT);
 	return 0;
 }
 

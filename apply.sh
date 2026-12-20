@@ -196,7 +196,7 @@ done
 # counted from mtd0 because CONFIG_MTD_PARTITIONED_MASTER is off. Counted, not
 # remembered: a table edit that shifts the rows would otherwise bake a wrong
 # root= into the kernel and only show up on the device, after the flash.
-DTS="$TREE/target/linux/sanechips/dts/zx279128s-zte-zxhn-e2631.dts"
+DTS="$TREE/target/linux/sanechips/dts/zx279128s-zte-zxhn-e2633.dts"
 ROOTDEV=$(awk '
 	/[[:space:]]partitions[[:space:]]*\{/ { p = 1 }
 	p {
@@ -380,8 +380,11 @@ assert "slotpart carries the partition of_node (nvmem cell -> gmac MACs)" 	grep 
 	test -f "$TREE/target/linux/sanechips/files/drivers/mtd/parsers/zx279128s-slotpart.c"
 assert "FFE control plane source + wiring patch present" \
 	bash -c "test -f '$TREE/target/linux/sanechips/patches-6.18/034-zte-add-the-ZX279128S-FFE-control-plane.patch' && test -f '$TREE/target/linux/sanechips/files/drivers/net/ethernet/zte/zx279128s-ffe.c'"
-assert "overlay ppe.c carries the IPv6 trap fix" \
-	grep -q 'v6 = READ_ONCE(adapter->ppe_active) || !sw' \
+assert "overlay ppe.c carries the IPv6 extract rule" \
+	grep -q 'zx_ppe_v6_rule\[17\]' \
+	"$TREE/target/linux/sanechips/files/drivers/net/ethernet/zte/zx279128s-ppe.c"
+assert "overlay ppe.c keeps the IPv6 trap while the PPE has no IPv6 rule" \
+	grep -q 'v6 = ppe ? !READ_ONCE(adapter->ppe_ipv6_active) : !sw' \
 	"$TREE/target/linux/sanechips/files/drivers/net/ethernet/zte/zx279128s-ppe.c"
 assert "overlay ppe.c carries the PPPoE offload" \
 	grep -q 'case FLOW_ACTION_PPPOE_PUSH:' \
@@ -389,7 +392,13 @@ assert "overlay ppe.c carries the PPPoE offload" \
 assert "overlay ppe.c carries the Wi-Fi IDM offload" \
 	grep -q 'zx_idm_flow_port(adapter,' \
 	"$TREE/target/linux/sanechips/files/drivers/net/ethernet/zte/zx279128s-ppe.c"
-assert_one_line "overlay ppe.c stays a bounded diff (trap fix + FFE seam + PPPoE and IDM offload)" 310 30 \
+assert "overlay ppe.c carries the flow-table eviction" \
+	grep -q 'zx_ppe_entry_evict(adapter,' \
+	"$TREE/target/linux/sanechips/files/drivers/net/ethernet/zte/zx279128s-ppe.c"
+assert "overlay ppe.c backs off failed victim scans" \
+	grep -q 'ZX_PPE_VICTIM_BACKOFF' \
+	"$TREE/target/linux/sanechips/files/drivers/net/ethernet/zte/zx279128s-ppe.c"
+assert_one_line "overlay ppe.c stays a bounded diff (trap fix + FFE seam + PPPoE/IDM offload + flow eviction + IPv6 offload)" 620 90 \
 	"target/linux/sanechips/files/drivers/net/ethernet/zte/zx279128s-ppe.c"
 
 if [ "$APPLY_FAILED" != 0 ]; then

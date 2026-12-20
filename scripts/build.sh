@@ -28,7 +28,7 @@ NOPACK=0
 	die "no .config in $E2631_TREE - run: bash scripts/bootstrap.sh"
 grep -q 'Makefile.e2631' "$E2631_TREE/target/linux/sanechips/image/Makefile" ||
 	die "the overlay is not applied to $E2631_TREE - run: bash scripts/bootstrap.sh"
-grep -q '^CONFIG_TARGET_DEVICE_sanechips_generic_DEVICE_zte_zxhn-e2631=y' "$E2631_TREE/.config" ||
+grep -q '^CONFIG_TARGET_DEVICE_sanechips_generic_DEVICE_zte_zxhn-e2633=y' "$E2631_TREE/.config" ||
 	die "the E2631 device is not selected in $E2631_TREE/.config - the seed did not land"
 e2631_need_cmd make "run the build" || exit 1
 
@@ -80,7 +80,7 @@ say "make world done"
 bash "$E2631_KIT/wsl/collect.sh" "$BUILDDIR"
 say "images collected into $BUILDDIR"
 
-[ -f "$BUILDDIR/payload/sysupgrade-zte_zxhn-e2631/kernel" ] ||
+[ -f "$BUILDDIR/payload/sysupgrade-zte_zxhn-e2633/kernel" ] ||
 	[ -n "$(find "$BUILDDIR/payload" -name kernel -print -quit)" ] ||
 	die "the collected directory has no kernel payload - look at what $BUILDDIR/payload holds"
 

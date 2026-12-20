@@ -40,7 +40,7 @@ mk_fake() {	# a minimal tree with every piece apply.sh's assertions read
 		"$d/target/linux/sanechips/patches-6.18" "$d/target/linux/generic" \
 		"$d/package/kernel/mt76" "$d/scripts"
 	printf '%s\n' '$(eval $(call BuildImage))' >"$d/target/linux/sanechips/image/Makefile"
-	cp "$REPO/overlay/target/linux/sanechips/dts/zx279128s-zte-zxhn-e2631.dts" \
+	cp "$REPO/overlay/target/linux/sanechips/dts/zx279128s-zte-zxhn-e2633.dts" \
 		"$d/target/linux/sanechips/dts/"
 	: >"$d/target/linux/sanechips/patches-6.18/026-ARM-dts-zte-Add-ZX279128S-SoC-description.patch"
 	printf 'CONFIG_VFP=y\nCONFIG_VFPv3=y\nCONFIG_NEON=y\nCONFIG_KERNEL_MODE_NEON=y\nCONFIG_ARM_THUMBEE=y\n' \

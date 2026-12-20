@@ -11,10 +11,10 @@
 # CONFIG_E2631_VENDOR_TEMPLATE must point at a local copy.
 E2631_VENDOR_TEMPLATE := $(call qstrip,$(CONFIG_E2631_VENDOR_TEMPLATE))
 
-define Device/zte_zxhn-e2631
+define Device/zte_zxhn-e2633
   DEVICE_VENDOR := ZTE
-  DEVICE_MODEL := ZXHN E2631
-  DEVICE_DTS := zx279128s-zte-zxhn-e2631
+  DEVICE_MODEL := ZXHN E2633
+  DEVICE_DTS := zx279128s-zte-zxhn-e2633
   DEVICE_DTS_DIR := $(TOPDIR)/target/linux/sanechips/dts
   # The package pads the kernel region so the rootfs starts at slot +0x400000
   # and pads the rootfs so the version header block lands on +0x1400000, which
@@ -59,7 +59,7 @@ define Device/zte_zxhn-e2631
   IMAGE/factory.bin := e2631-factory
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
-TARGET_DEVICES += zte_zxhn-e2631
+TARGET_DEVICES += zte_zxhn-e2633
 
 # Pack the built kernel and squashfs into the vendor upgrade format, so the
 # same file installs from the vendor supgrade.html page or from sysupgrade.

@@ -4,6 +4,8 @@
 
 中兴巡天 AX3000（ZXHN E2631，ZX279128S）的 OpenWrt 移植。v1.9.1 是迁移预发布，候选镜像已在 FORESEE F35SQA001G 批次实测。刷机前请核对机型和 [SPI-NAND 批次](docs/known-issues.md#spi-nand-part-coverage)。
 
+> 本 fork 另含：E2633 身份改名（DTS/DTB/`board_name`=`zte,zxhn-e2633`，`model`=`ZTE ZXHN E2633`，E2633 镜像是唯一目标）以及 PPE IPv6 硬件卸载、PPE 流表驱逐、Wi-Fi 上行 GSO 卸载；详见 [docs/ppe-ipv6-offload-evict-e2633-20261220.md](docs/ppe-ipv6-offload-evict-e2633-20261220.md)。
+
 > [!WARNING]
 > **刷机风险**：刷机可能导致设备无法启动、配置或数据丢失，并可能需要通过串口恢复。不同硬件和闪存批次的表现可能不同。
 >
@@ -22,9 +24,9 @@
 
 | 功能 | 状态 | 说明 |
 |---|---|---|
-| 有线 IPv4 / IPv6 | ✅ 转发正常 | 1 个千兆 WAN 口、3 个千兆 LAN 口。IPv4 支持 PPE 硬件卸载，IPv6 由 CPU 转发。 |
-| 无线硬件加速 | ⚠️ 部分卸载 | 默认 2.4 GHz HE40、5 GHz HE80。PPE/IDM 加速符合条件的 IPv4 流量，5 GHz 路由转发实测约 880–890 Mbps。[无线实测](docs/wifi-accel.md) |
-| CPU 转发 | ✅ 可用 | IPv6 和无线 TCP 上传数据走 CPU。纯 CPU 转发仍可跑满千兆。 |
+| 有线 IPv4 / IPv6 | ✅ 转发正常 | 1 个千兆 WAN 口、3 个千兆 LAN 口。IPv4 与 IPv6（TCP/UDP）均支持 PPE 硬件卸载；满表时驱逐空闲 TCP（硬件上限 127 条）。 |
+| 无线硬件加速 | ⚠️ 部分卸载 | 默认 2.4 GHz HE40、5 GHz HE80。PPE/IDM 加速符合条件的 IPv4/IPv6 流量（含 Wi-Fi 站点上行 GSO 分段），5 GHz 路由转发实测约 880–890 Mbps。[无线实测](docs/wifi-accel.md) |
+| CPU 转发 | ✅ 可用 | 握手/拆连、分片/IP 选项、未卸载流仍需 CPU 转发步进；纯 CPU 转发仍可跑满千兆。 |
 | 双槽与扩展存储 | ✅ 已实测 | 两个 28 MiB 固件槽可切换。47 MiB `userdata` 完成初始化并启用 extroot 后，下次重启挂载为 UBIFS `/overlay`。 |
 
 ## 刷入与回退

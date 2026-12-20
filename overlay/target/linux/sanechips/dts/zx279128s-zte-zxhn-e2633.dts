@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 /*
- * ZTE ZXHN E2631 (a.k.a. 巡天 AX3000): dual-band Wi-Fi 6 router on the
+ * ZTE ZXHN E2633 (the same ZX279128S board as the E2631): dual-band Wi-Fi 6 router on the
  * Sanechips ZX279128(S/R) SoC, 256 MiB DDR, 128 MiB SPI NAND, one WAN and
  * three LAN ports, all served by the four integrated GbE PHYs.
  *
@@ -17,8 +17,8 @@
 #include <dt-bindings/leds/common.h>
 
 / {
-	model = "ZTE ZXHN E2631";
-	compatible = "zte,zxhn-e2631", "zte,zx279128s";
+	model = "ZTE ZXHN E2633";
+	compatible = "zte,zxhn-e2633", "zte,zx279128s";
 
 	aliases {
 		ethernet0 = &gmac;
@@ -347,7 +347,7 @@
 };
 
 /* No USB on this board: the vendor kernel ships "# CONFIG USB is not set" and
- * on some E2631 units the controller is not populated at all - probing it
+ * on some E2633 units the controller is not populated at all - probing it
  * hangs the SoC and the watchdog reboots. Leave both nodes disabled.
  */
 &usb {

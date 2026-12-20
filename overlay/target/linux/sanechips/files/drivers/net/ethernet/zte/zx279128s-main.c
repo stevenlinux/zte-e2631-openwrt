@@ -1213,6 +1213,10 @@ static int zx_eth_dma_state_show(struct seq_file *s, void *data)
 	seq_printf(s, "ppe_active=%u ppe_flows=%u ppe_add_skip=%u ppe_add_fail=%u\n",
 		   adapter->ppe_active, adapter->ppe_count,
 		   adapter->ppe_add_skip, adapter->ppe_add_fail);
+	seq_printf(s, "ppe_udp=%u ppe_evicted=%u\n",
+		   adapter->ppe_udp_count, adapter->ppe_evicted);
+	seq_printf(s, "ppe_scans=%u ppe_scan_skips=%u\n",
+		   adapter->ppe_scans, adapter->ppe_scan_skips);
 	seq_printf(s, "sw_members=%#x sw_fdb_deleted=%u\n",
 		   adapter->sw_members,
 		   adapter->sw_fdb_deleted);
