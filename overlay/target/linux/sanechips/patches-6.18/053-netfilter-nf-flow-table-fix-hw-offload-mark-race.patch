@@ -1,0 +1,53 @@
+Subject: [PATCH] netfilter: nf_flow_table: fix the hardware offload mark race
+
+A flow that is torn down can be offered again as a new flow before the
+delete worker runs: flow_offload_teardown() clears IPS_OFFLOAD and the next
+packet then creates a new flow whose add worker (on nf_ft_offload_add) may
+set IPS_HW_OFFLOAD before the old delete worker (on nf_ft_offload_del)
+clears it.  The stale clear leaves the conntrack entry without the mark
+while its new flow stays in the hardware (its packets never reach the
+software path, so no refresh ever re-asserts it).
+
+Only clear the mark from the delete worker when this flow still owns the
+conntrack entry: a flow that was torn down (NF_FLOW_TEARDOWN) while the
+conntrack entry is offloaded again (IPS_OFFLOAD set by the new flow) has
+been replaced.  Also drop the mark when an add worker finds that no tuple
+could be offloaded: with drivers that treat a REPLACE of an existing entry
+as success this means no entry is left in the hardware.
+---
+--- a/net/netfilter/nf_flow_table_offload.c
++++ b/net/netfilter/nf_flow_table_offload.c
+@@ -978,8 +978,15 @@
+ 		return;
+ 
+ 	err = flow_offload_rule_add(offload, flow_rule);
+-	if (err < 0)
++	if (err < 0) {
++		/* No tuple made it into the hardware (e.g. the driver evicted
++		 * the entries, or the flow cannot be offloaded any more): the
++		 * conntrack entry is not hardware offloaded.  A tuple that is
++		 * still in the hardware reports success on REPLACE.
++		 */
++		clear_bit(IPS_HW_OFFLOAD_BIT, &offload->flow->ct->status);
+ 		goto out;
++	}
+ 
+ 	set_bit(IPS_HW_OFFLOAD_BIT, &offload->flow->ct->status);
+ 
+@@ -989,7 +996,15 @@
+ 
+ static void flow_offload_work_del(struct flow_offload_work *offload)
+ {
+-	clear_bit(IPS_HW_OFFLOAD_BIT, &offload->flow->ct->status);
++	/* A torn down flow can be offered again as a new flow before this
++	 * worker (on the delete workqueue) runs: flow_offload_teardown()
++	 * clears IPS_OFFLOAD, the next packet then creates a new flow and
++	 * its add worker may set the hardware offload mark before this
++	 * worker runs.  In that case the mark belongs to the new flow.
++	 */
++	if (!(test_bit(NF_FLOW_TEARDOWN, &offload->flow->flags) &&
++	      test_bit(IPS_OFFLOAD_BIT, &offload->flow->ct->status)))
++		clear_bit(IPS_HW_OFFLOAD_BIT, &offload->flow->ct->status);
+ 	flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_ORIGINAL);
+ 	if (test_bit(NF_FLOW_HW_BIDIRECTIONAL, &offload->flow->flags))
+ 		flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_REPLY);

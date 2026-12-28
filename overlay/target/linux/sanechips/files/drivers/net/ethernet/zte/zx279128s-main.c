@@ -1215,8 +1215,8 @@ static int zx_eth_dma_state_show(struct seq_file *s, void *data)
 		   adapter->ppe_add_skip, adapter->ppe_add_fail);
 	seq_printf(s, "ppe_udp=%u ppe_evicted=%u\n",
 		   adapter->ppe_udp_count, adapter->ppe_evicted);
-	seq_printf(s, "ppe_scans=%u ppe_scan_skips=%u\n",
-		   adapter->ppe_scans, adapter->ppe_scan_skips);
+	seq_printf(s, "ppe_scans=%u ppe_scan_skips=%u ppe_add_exist=%u\n",
+		   adapter->ppe_scans, adapter->ppe_scan_skips, adapter->ppe_add_exist);
 	seq_printf(s, "sw_members=%#x sw_fdb_deleted=%u\n",
 		   adapter->sw_members,
 		   adapter->sw_fdb_deleted);

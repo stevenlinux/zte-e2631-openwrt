@@ -552,8 +552,16 @@ int zx_ppe_flow_add(struct zx_eth_adapter *adapter,
 	u32 w[17];
 	int i, ret, brport, subnet, flow, nh, hash_words;
 
-	if (rhashtable_lookup_fast(&adapter->ppe_flows, &f->cookie, zx_ppe_ht_params))
-		return -EEXIST;
+	/*
+	 * The tuple already has an entry: report success so that the kernel
+	 * keeps (or sets again) IPS_HW_OFFLOAD for the conntrack entry.
+	 * nf_flow_offload_tuple() counts a callback that returns a negative
+	 * error as "not offloaded", so -EEXIST must not be returned here.
+	 */
+	if (rhashtable_lookup_fast(&adapter->ppe_flows, &f->cookie, zx_ppe_ht_params)) {
+		adapter->ppe_add_exist++;
+		return 0;
+	}
 
 	/* the hardware only sees frames from our switch ports */
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META)) {
