@@ -65,5 +65,5 @@ if "$BIN" check "$FIX/fixture-old-header.bin" >"$E2631_OUT/old-header-check.log"
 	echo "FAIL: the tool accepted an OpenWrt header inside the writable rootfs" >&2
 	exit 1
 fi
-grep -q 'conflicts with the E2631 slot geometry' "$E2631_OUT/old-header-check.log"
+grep -q 'conflicts with the E2633 slot geometry' "$E2631_OUT/old-header-check.log"
 echo "PASS: rejects a valid package with the old header offset"
